@@ -1,0 +1,168 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Write project files
+        run: |
+          mkdir -p "$(dirname 'settings.gradle')"
+          cat > 'settings.gradle' <<'END_OF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          END_OF_FILE
+          mkdir -p "$(dirname 'app/build.gradle')"
+          cat > 'app/build.gradle' <<'END_OF_FILE'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'np.glass.clock'
+              compileSdk 34
+              defaultConfig { applicationId 'np.glass.clock'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          END_OF_FILE
+          mkdir -p "$(dirname 'app/src/main/AndroidManifest.xml')"
+          cat > 'app/src/main/AndroidManifest.xml' <<'END_OF_FILE'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-feature android:name="android.software.live_wallpaper" />
+              <application android:label="Glass Clock">
+                  <service
+                      android:name=".ClockWallpaper"
+                      android:label="Glass Clock"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_WALLPAPER">
+                      <intent-filter>
+                          <action android:name="android.service.wallpaper.WallpaperService" />
+                      </intent-filter>
+                      <meta-data android:name="android.service.wallpaper" android:resource="@xml/wallpaper" />
+                  </service>
+              </application>
+          </manifest>
+          END_OF_FILE
+          mkdir -p "$(dirname 'app/src/main/res/xml/wallpaper.xml')"
+          cat > 'app/src/main/res/xml/wallpaper.xml' <<'END_OF_FILE'
+          <wallpaper xmlns:android="http://schemas.android.com/apk/res/android" />
+          END_OF_FILE
+          mkdir -p "$(dirname 'app/src/main/java/np/glass/clock/ClockWallpaper.java')"
+          cat > 'app/src/main/java/np/glass/clock/ClockWallpaper.java' <<'END_OF_FILE'
+          package np.glass.clock;
+
+          import android.graphics.*;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.service.wallpaper.WallpaperService;
+          import android.text.format.DateFormat;
+          import android.view.SurfaceHolder;
+          import java.util.Date;
+          import java.util.Locale;
+
+          public class ClockWallpaper extends WallpaperService {
+              @Override
+              public Engine onCreateEngine() { return new ClockEngine(); }
+
+              class ClockEngine extends Engine {
+                  private final Handler handler = new Handler(Looper.getMainLooper());
+                  private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  private final Runnable tick = new Runnable() {
+                      public void run() { draw(); }
+                  };
+
+                  @Override
+                  public void onVisibilityChanged(boolean visible) {
+                      handler.removeCallbacks(tick);
+                      if (visible) draw();
+                  }
+
+                  @Override
+                  public void onSurfaceChanged(SurfaceHolder h, int f, int w, int ht) { draw(); }
+
+                  @Override
+                  public void onSurfaceDestroyed(SurfaceHolder h) { handler.removeCallbacks(tick); }
+
+                  private void draw() {
+                      handler.removeCallbacks(tick);
+                      SurfaceHolder holder = getSurfaceHolder();
+                      Canvas c = holder.lockCanvas();
+                      if (c != null) {
+                          try { paint(c, c.getWidth(), c.getHeight()); }
+                          finally { holder.unlockCanvasAndPost(c); }
+                      }
+                      if (isVisible()) {
+                          handler.postDelayed(tick, 60000 - System.currentTimeMillis() % 60000 + 50);
+                      }
+                  }
+
+                  private void paint(Canvas c, int w, int h) {
+                      // background: dark sky and two dunes
+                      p.setStyle(Paint.Style.FILL);
+                      p.setShader(new LinearGradient(0, 0, 0, h, 0xFF4A4A4A, 0xFF050505, Shader.TileMode.CLAMP));
+                      c.drawRect(0, 0, w, h, p);
+                      dune(c, w, h, 0.46f, 0.52f, 0xFF2E2E2E);
+                      dune(c, w, h, 0.62f, 0.56f, 0xFF161616);
+
+                      Date now = new Date();
+                      boolean h24 = DateFormat.is24HourFormat(ClockWallpaper.this);
+                      String time = DateFormat.format(h24 ? "HH:mm" : "hh:mm", now).toString();
+                      String date = DateFormat.format(
+                              DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEMMMMd"), now).toString();
+
+                      // date
+                      p.setShader(null);
+                      p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                      p.setTextAlign(Paint.Align.CENTER);
+                      p.setTextSize(w * 0.058f);
+                      p.setColor(0xE6FFFFFF);
+                      c.drawText(date, w / 2f, h * 0.125f, p);
+
+                      // tall glass digits
+                      p.setTypeface(Typeface.create("sans-serif-condensed", Typeface.NORMAL));
+                      p.setTextSize(500);
+                      p.setTextAlign(Paint.Align.LEFT);
+                      Path path = new Path();
+                      p.getTextPath(time, 0, time.length(), 0, 0, path);
+                      RectF from = new RectF();
+                      path.computeBounds(from, true);
+                      RectF to = new RectF(w * 0.07f, h * 0.145f, w * 0.93f, h * 0.39f);
+                      Matrix m = new Matrix();
+                      m.setRectToRect(from, to, Matrix.ScaleToFit.FILL);
+                      path.transform(m);
+
+                      p.setShader(new LinearGradient(to.left, to.top, to.right, to.bottom,
+                              new int[]{0xB0FFFFFF, 0x50FFFFFF, 0x90FFFFFF},
+                              null, Shader.TileMode.CLAMP));
+                      c.drawPath(path, p);
+                      p.setShader(null);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(w * 0.003f);
+                      p.setColor(0xD0FFFFFF);
+                      c.drawPath(path, p);
+                      p.setStyle(Paint.Style.FILL);
+                  }
+
+                  private void dune(Canvas c, int w, int h, float left, float right, int color) {
+                      Path d = new Path();
+                      d.moveTo(0, h * left);
+                      d.cubicTo(w * 0.35f, h * (left - 0.07f), w * 0.65f, h * (right + 0.05f), w, h * right);
+                      d.lineTo(w, h);
+                      d.lineTo(0, h);
+                      d.close();
+                      p.setShader(new LinearGradient(0, h * left, 0, h, color, 0xFF000000, Shader.TileMode.CLAMP));
+                      c.drawPath(d, p);
+                  }
+              }
+          }
+          END_OF_FILE
+      - run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlassClock-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
